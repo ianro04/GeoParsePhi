@@ -1,5 +1,6 @@
 geojson>=3.5.0,<3.6.0
 gradio==6.34.0
 huggingface_hub==2.8.0
+plotly>=7.3.0,<7.4.0
 polars>=2.2.0,<2.3.0
-spaces
+spaces<=1.0.0
