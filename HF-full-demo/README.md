@@ -3,6 +3,7 @@ title: GeoParsePhi
 emoji: 🌍
 colorFrom: blue
 colorTo: green
+datasets: ianro04/wiki-geoparse-sft
 sdk: gradio
 sdk_version: 6.34.0
 python_version: '3.15'

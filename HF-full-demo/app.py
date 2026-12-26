@@ -5,8 +5,9 @@ import geojson
 import gradio as gr
 import plotly.express as px
 import polars as pl
+import spaces
 
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_prompt.json")) as f:
     GEOPARSE_PROMPT = json.load(f).get("content")
@@ -17,7 +18,24 @@ model_path = hf_hub_download(
     filename="Phi-4-mini-instruct.Q6_K.gguf"
 )
 
-output_json = ""
+ref_data = snapshot_download("ianro04/wiki-geoparse-sft", repo_type="dataset", allow_patterns="data/*.parquet")
+ref_df = (pl.read_parquet(f"{ref_data}/data/*.parquet").filter(pl.col("task") == "resolve")
+    .select(pl.col("mention").str.to_lowercase().alias("key"), "candidates")
+    .unique("key", keep="first", maintain_order=True))
+
+output_json = {}
+
+@spaces.GPU(duration=45)
+def geoparse(text):
+    from llama_cpp import Llama           
+    llm = Llama(model_path=model_path, n_ctx=2048, n_gpu_layers=-1, verbose=False)
+    def ask(user, max_tokens=300):
+        out = llm.create_chat_completion(messages=[SYSTEM_MSG, {"role": "user", "content": user}], temperature=0, max_tokens=max_tokens)
+        try:
+            return json.loads(out["choices"][0]["message"]["content"])
+        except Exception:
+            return None
+    return parse_places(text, ask)
 
 def parse_places(input_text):
     pass
@@ -53,9 +71,9 @@ with gr.Blocks() as demo:
                 value=get_download("JSON") # Pre-load default format on startup
             )
     submit_btn.click(fn=parse_places, inputs=[input_text], outputs=[json_output])
-    format_dropdown.change(
+    export_dropdown.change(
         fn=get_download,
-        inputs=format_dropdown,
+        inputs=export_dropdown,
         outputs=download_btn
     )
 
