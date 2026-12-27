@@ -1,6 +1,8 @@
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu125
 geojson>=3.3.0,<3.4.0
 gradio==6.34.0
 huggingface_hub==2.8.0
+llama-cpp-python
 plotly>=7.3.0,<7.4.0
 polars>=2.2.0,<2.3.0
 spaces<=1.0.0
