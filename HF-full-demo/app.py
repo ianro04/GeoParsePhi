@@ -1,14 +1,83 @@
-import os
 import json
+import os
+import sys
+import ctypes
+import importlib
+import subprocess
+import sysconfig
 import tempfile
+import traceback
+
+ON_ZEROGPU = bool(os.environ.get("SPACES_ZERO_GPU"))
+WHEEL_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/"
+
+def pip_install(*args):
+    subprocess.check_call([sys.executable, "-m", "pip", "install", *args])
+
+def install_llama(flavor, force=False):
+    extra = ["--force-reinstall", "--no-deps"] if force else []
+    pip_install(
+        "llama-cpp-python",
+        "--only-binary=llama-cpp-python",
+        "--extra-index-url", WHEEL_INDEX + flavor,
+        *extra,
+    )
+
+def load_cuda_libs():
+    pip_install("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12")
+    root = os.path.join(sysconfig.get_paths()["purelib"], "nvidia")
+    lib_dirs = [
+        os.path.join(root, "cuda_runtime", "lib"),
+        os.path.join(root, "cublas", "lib"),
+    ]
+    os.environ["LD_LIBRARY_PATH"] = ":".join(
+        lib_dirs + [os.environ.get("LD_LIBRARY_PATH", "")]
+    )
+    for name in ("libcudart.so.12", "libcublasLt.so.12", "libcublas.so.12"):
+        for d in lib_dirs:
+            path = os.path.join(d, name)
+            if os.path.exists(path):
+                ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+
+def ensure_llama():
+    global ON_ZEROGPU
+    if ON_ZEROGPU:
+        try:
+            install_llama("cu124")
+            load_cuda_libs()
+            import llama_cpp
+            return
+        except Exception as e:
+            # CPU build is the fallback if the CUDA build can't load on ZeroGPU
+            print(f"CUDA llama-cpp-python failed to load ({e!r}); using CPU build instead")
+            traceback.print_exc()
+            ON_ZEROGPU = False
+            for name in [m for m in sys.modules if m.startswith("llama_cpp")]:
+                del sys.modules[name]
+            install_llama("cpu", force=True)
+            importlib.invalidate_caches()
+            return
+    try:
+        import llama_cpp
+    except ImportError:
+        install_llama("cpu")
+
+ensure_llama()
+
+try:
+    import spaces
+    gpu = spaces.GPU(duration=45)
+except ImportError:
+    def gpu(fn):
+        return fn
 
 import geojson
 import gradio as gr
+import llama_cpp
 import plotly.express as px
 import polars as pl
-import spaces
-
 from huggingface_hub import hf_hub_download, snapshot_download
+from llama_cpp import Llama
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_prompt.json"), encoding="utf-8") as f:
     GEOPARSE_PROMPT = json.load(f)
@@ -27,13 +96,31 @@ rd = lambda x: None if x is None else round(x, 4)
 GAZ = {k: [{"name": c["label"], "country": c["country"], "parent": c["parent"], "population": c["population"],
             "lat": rd(c["lat"]), "lon": rd(c["lon"])} for c in cs if c["lat"] is not None] for k, cs in ref_df.iter_rows()}
 
+_cpu_llm = None
+
+# Load model with CPU (also the fallback if ZeroGPU is unavailable, out of quota, or fails)
+def get_cpu_llm():
+    global _cpu_llm
+    if _cpu_llm is None:
+        print("Loading CPU model into RAM...", flush=True)
+        _cpu_llm = Llama(model_path=model_path, n_ctx=2048, n_threads=2, n_threads_batch=2, n_gpu_layers=0, verbose=False)
+        print("CPU model ready", flush=True)
+    return _cpu_llm
+
+_gpu_llm = None
+
+def get_gpu_llm():
+    global _gpu_llm
+    if _gpu_llm is None:
+        print("GPU worker: loading model", flush=True)
+        _gpu_llm = Llama(model_path=model_path, n_ctx=2048, n_gpu_layers=-1, verbose=True)
+        print("GPU worker: model loaded, offload supported =", llama_cpp.llama_supports_gpu_offload(), flush=True)
+    return _gpu_llm
+
 output_json = {}
 
-@spaces.GPU(duration=45)
-def parse_places(input_text):
-    if not input_text.strip(): return ""
-    from llama_cpp import Llama                  # built per call: ZeroGPU recycles the CUDA context between calls
-    llm = Llama(model_path=model_path, n_ctx=2048, n_gpu_layers=-1, verbose=False)
+def run(llm, input_text):
+    """extract -> gazetteer lookup -> resolve (up to 3 ambiguous mentions per call); returns the result as JSON text."""
     def ask(user, max_tokens=300):
         out = llm.create_chat_completion(messages=[GEOPARSE_PROMPT, {"role": "user", "content": user}], temperature=0, max_tokens=max_tokens)
         try: return json.loads(out["choices"][0]["message"]["content"])
@@ -50,7 +137,7 @@ def parse_places(input_text):
         cs = GAZ.get(r["entity"].lower(), [])
         if len(cs) == 1: r.update(lat=cs[0]["lat"], lon=cs[0]["lon"], matched=cs[0]["name"])
         elif cs: todo.append((r, cs))
-    for i in range(0, len(todo), 3):             # up to 3 ambiguous mentions per model call, as in training
+    for i in range(0, len(todo), 3):
         chunk = todo[i:i + 3]
         blocks = "\n".join(f"Mention: {r['entity']}\nCandidates:\n" + "\n".join(json.dumps(c, ensure_ascii=False) for c in cs) for r, cs in chunk)
         pred = ask("Task: resolve\nText: " + "\n\n".join(dict.fromkeys(win(r["entity"]) for r, _ in chunk)) + "\n" + blocks, 400)
@@ -60,6 +147,28 @@ def parse_places(input_text):
             best = next((c for c in cs if (c["lat"], c["lon"]) == (p.get("lat"), p.get("lon"))), cs[0])   # answer must be a real candidate
             r.update(lat=best["lat"], lon=best["lon"], matched=", ".join(dict.fromkeys(x for x in (best["name"], best["parent"], best["country"]) if x)))
     return json.dumps(results, indent=2, ensure_ascii=False)
+
+@gpu
+def parse_gpu(input_text):
+    global _gpu_llm
+    print("GPU worker: task started", flush=True)
+    try:
+        return run(get_gpu_llm(), input_text)
+    except Exception:
+        _gpu_llm = None                          # rebuild next time in case the CUDA context went stale
+        traceback.print_exc()
+        sys.stderr.flush()
+        raise
+
+def parse_places(input_text):
+    if not input_text.strip(): return ""
+    if ON_ZEROGPU:
+        try:
+            return parse_gpu(input_text)
+        except Exception as e:
+            print(f"ZeroGPU failed ({e!r}); falling back to CPU")
+            traceback.print_exc()
+    return run(get_cpu_llm(), input_text)
 
 def get_coord(*places):
     pass
@@ -77,7 +186,7 @@ with gr.Blocks() as demo:
     gr.Markdown("# GeoParsePhi: Basic Geoparser")
     gr.Markdown("### By Ian Rodriguez")
     gr.Markdown("Enter natural language with geographic locations for those locations to be parsed into coordinates in JSON format.")
-    gr.Markdown("This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.")
+    gr.Markdown("This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.<br>Note: Uses ZeroGPU when available and basic CPU as a fallback, which can be <u>very</u> slow.")
 
     with gr.Row():
         with gr.Column():
@@ -103,4 +212,4 @@ with gr.Blocks() as demo:
     )
 
 if __name__ == "__main__":
-    demo.launch(theme=gr.themes.Citrus())
+    demo.launch(server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=gr.themes.Citrus())
