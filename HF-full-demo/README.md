@@ -3,7 +3,8 @@ title: GeoParsePhi
 emoji: 🌍
 colorFrom: blue
 colorTo: green
-datasets: ianro04/wiki-geoparse-sft
+datasets:
+    - ianro04/wiki-geoparse-sft
 sdk: gradio
 sdk_version: 6.34.0
 python_version: '3.15'
@@ -11,7 +12,8 @@ app_file: app.py
 pinned: false
 license: mit
 short_description: Phi-4-mini-instruct for basic geoparsing
-models: ianro04/GeoParsePhi
+models:
+    - ianro04/GeoParsePhi
 tags:
     - geoparsing
     - geojson
