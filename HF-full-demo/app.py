@@ -204,7 +204,7 @@ with gr.Blocks() as demo:
     gr.Markdown("# GeoParsePhi: Basic Geoparser")
     gr.Markdown("### By Ian Rodriguez")
     gr.Markdown("Enter natural language with geographic locations for those locations to be parsed into coordinates in JSON format.")
-    gr.Markdown("This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.<br>Note: Uses ZeroGPU when available and basic CPU as a fallback, which can be <u>very</u> slow.")
+    gr.Markdown("This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.<br>Note: Uses ZeroGPU when available and basic CPU as a fallback, which can be <u>very</u> slow.<br><br>")
 
     results_state = gr.State([])
     with gr.Row():
@@ -212,18 +212,19 @@ with gr.Blocks() as demo:
             input_text = gr.Textbox(lines=5, placeholder="Enter text...", label="Input Text", elem_id="input_text")
             submit_btn = gr.Button("Parse")
         with gr.Column():
-            with gr.Tab("JSON Output"):
-                export_btn = gr.Button("Download", size="sm")
-                json_output = gr.Code(
-                    buttons=["copy", export_btn],
-                    lines=8,
-                    label="Output JSON",
-                    language='json',
-                    elem_id="output_json",
-                    interactive=False
-                )
-            with gr.Tab("Map Output"):
-                pass
+            with gr.Tabs(selected="json_div"):
+                with gr.Tab("JSON Output", id="json_div"):
+                    export_btn = gr.Button("Download", size="sm")
+                    json_output = gr.Code(
+                        buttons=["copy", export_btn],
+                        lines=8,
+                        label="Output JSON",
+                        language='json',
+                        elem_id="output_json",
+                        interactive=False
+                    )
+                with gr.Tab("Map Output", id="map_div"):
+                    pass
             export_dropdown = gr.Dropdown(
                 choices=["JSON", "GeoJSON"],
                 value="JSON",
@@ -233,5 +234,10 @@ with gr.Blocks() as demo:
     export_dropdown.change(fn=render_json, inputs=[results_state, export_dropdown], outputs=json_output)
     export_btn.click(fn=None, inputs=[json_output, export_dropdown], outputs=[], js=EXPORT_JS)
 
+t_citrus = gr.themes.Citrus().set(
+    block_padding="3px 6px",
+    layout_gap="12px"
+)
+
 if __name__ == "__main__":
-    demo.launch(head=FILESAVER_HEAD, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=gr.themes.Citrus())
+    demo.launch(head=FILESAVER_HEAD, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=t_citrus)
