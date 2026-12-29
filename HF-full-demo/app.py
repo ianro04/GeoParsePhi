@@ -5,7 +5,6 @@ import ctypes
 import importlib
 import subprocess
 import sysconfig
-import tempfile
 import traceback
 
 ON_ZEROGPU = bool(os.environ.get("SPACES_ZERO_GPU"))
@@ -117,10 +116,8 @@ def get_gpu_llm():
         print("GPU worker: model loaded, offload supported =", llama_cpp.llama_supports_gpu_offload(), flush=True)
     return _gpu_llm
 
-output_json = {}
-
 def run(llm, input_text):
-    """extract -> gazetteer lookup -> resolve (up to 3 ambiguous mentions per call); returns the result as JSON text."""
+    """Extract -> Gazetteer Lookup -> Resolve (up to 3 ambiguous mentions per call); returns the result as JSON text."""
     def ask(user, max_tokens=300):
         out = llm.create_chat_completion(messages=[GEOPARSE_PROMPT, {"role": "user", "content": user}], temperature=0, max_tokens=max_tokens)
         try: return json.loads(out["choices"][0]["message"]["content"])
@@ -146,7 +143,7 @@ def run(llm, input_text):
             p = pred[j] if j < len(pred) and isinstance(pred[j], dict) else {}
             best = next((c for c in cs if (c["lat"], c["lon"]) == (p.get("lat"), p.get("lon"))), cs[0])   # answer must be a real candidate
             r.update(lat=best["lat"], lon=best["lon"], matched=", ".join(dict.fromkeys(x for x in (best["name"], best["parent"], best["country"]) if x)))
-    return json.dumps(results, indent=2, ensure_ascii=False)
+    return results
 
 @gpu
 def parse_gpu(input_text):
@@ -155,13 +152,14 @@ def parse_gpu(input_text):
     try:
         return run(get_gpu_llm(), input_text)
     except Exception:
-        _gpu_llm = None                          # rebuild next time in case the CUDA context went stale
+        _gpu_llm = None                          # Rebuild next time in case the CUDA context went stale
         traceback.print_exc()
         sys.stderr.flush()
         raise
 
 def parse_places(input_text):
-    if not input_text.strip(): return ""
+    if not input_text.strip():
+        return []
     if ON_ZEROGPU:
         try:
             return parse_gpu(input_text)
@@ -170,17 +168,23 @@ def parse_places(input_text):
             traceback.print_exc()
     return run(get_cpu_llm(), input_text)
 
-def get_coord(*places):
-    pass
+def render_json(results, fmt):
+    if not results:
+        return ""
+    if isinstance(results, str):
+        results = json.loads(results)
+    if fmt == "GeoJSON":
+        data = geojson.FeatureCollection([
+            geojson.Feature(geometry=geojson.Point((r["lon"], r["lat"])) if r["lat"] is not None else None,   # GeoJSON is (lon, lat)
+                            properties={k: r[k] for k in ("entity", "type", "matched")})
+            for r in results])
+    else:
+        data = results
+    return json.dumps(data, indent=2, ensure_ascii=False)
 
-def get_download(export_type, text):
-    if export_type != "JSON":
-        gr.Info("GeoJSON export is not implemented yet.")   # stub
-        return None
-    if not text: return None
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-        f.write(text)
-    return f.name
+def parse_ui(input_text, fmt):
+    results = parse_places(input_text)
+    return results, render_json(results, fmt)
 
 with gr.Blocks() as demo:
     gr.Markdown("# GeoParsePhi: Basic Geoparser")
@@ -188,13 +192,21 @@ with gr.Blocks() as demo:
     gr.Markdown("Enter natural language with geographic locations for those locations to be parsed into coordinates in JSON format.")
     gr.Markdown("This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.<br>Note: Uses ZeroGPU when available and basic CPU as a fallback, which can be <u>very</u> slow.")
 
+    results_state = gr.State([])
     with gr.Row():
         with gr.Column():
             input_text = gr.Textbox(lines=5, placeholder="Enter text...", label="Input Text", elem_id="input_text")
             submit_btn = gr.Button("Parse")
         with gr.Column():
             with gr.Tab("JSON Output"):
-                json_output = gr.Textbox(lines=8, placeholder="Coordinates will output here in JSON format.", label="Output JSON", elem_id="output_json", interactive=False)
+                json_output = gr.Code(
+                    buttons=["copy", "download"],
+                    lines=8,
+                    label="Output JSON",
+                    language='json',
+                    elem_id="output_json",
+                    interactive=False
+                )
             with gr.Tab("Map Output"):
                 pass
             export_dropdown = gr.Dropdown(
@@ -202,14 +214,8 @@ with gr.Blocks() as demo:
                 value="JSON",
                 label="Select Export Format"
             )
-            download_btn = gr.DownloadButton(label="Download File")
-    submit_btn.click(fn=parse_places, inputs=[input_text], outputs=[json_output]).then(
-        fn=get_download, inputs=[export_dropdown, json_output], outputs=download_btn)
-    export_dropdown.change(
-        fn=get_download,
-        inputs=[export_dropdown, json_output],
-        outputs=download_btn
-    )
+    submit_btn.click(fn=parse_ui, inputs=[input_text, export_dropdown], outputs=[results_state, json_output])
+    export_dropdown.change(fn=render_json, inputs=[results_state, export_dropdown], outputs=json_output)
 
 if __name__ == "__main__":
     demo.launch(server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=gr.themes.Citrus())
