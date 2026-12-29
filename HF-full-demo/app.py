@@ -87,6 +87,20 @@ model_path = hf_hub_download(
     filename="Phi-4-mini-instruct.Q6_K.gguf"
 )
 
+FILESAVER_HEAD = '<script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>'
+
+EXPORT_JS = """
+(text, fmt) => {
+  if (!text) return [];
+  const isGeo = fmt === "GeoJSON";
+  const mime = isGeo ? "application/geo+json;charset=utf-8" : "application/json;charset=utf-8";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const blob = new Blob([text], { type: mime });
+  saveAs(blob, `geoparse_${stamp}.json`);
+  return [];
+}
+"""
+
 ref_data = snapshot_download("ianro04/wiki-geoparse-sft", repo_type="dataset", allow_patterns="data/*.parquet")
 ref_df = (pl.read_parquet(f"{ref_data}/data/*.parquet").filter(pl.col("task") == "resolve")
     .select(pl.col("mention").str.to_lowercase().alias("key"), "candidates")
@@ -199,8 +213,9 @@ with gr.Blocks() as demo:
             submit_btn = gr.Button("Parse")
         with gr.Column():
             with gr.Tab("JSON Output"):
+                export_btn = gr.Button("Download", size="sm")
                 json_output = gr.Code(
-                    buttons=["copy", "download"],
+                    buttons=["copy", export_btn],
                     lines=8,
                     label="Output JSON",
                     language='json',
@@ -216,6 +231,7 @@ with gr.Blocks() as demo:
             )
     submit_btn.click(fn=parse_ui, inputs=[input_text, export_dropdown], outputs=[results_state, json_output])
     export_dropdown.change(fn=render_json, inputs=[results_state, export_dropdown], outputs=json_output)
+    export_btn.click(fn=None, inputs=[json_output, export_dropdown], outputs=[], js=EXPORT_JS)
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=gr.themes.Citrus())
+    demo.launch(head=FILESAVER_HEAD, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=gr.themes.Citrus())
