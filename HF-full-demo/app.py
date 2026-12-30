@@ -84,7 +84,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_promp
 print("Downloading model (GGUF)...")
 model_path = hf_hub_download(
     repo_id="ianro04/GeoParsePhi",
-    filename="Phi-4-mini-instruct.Q6_K.gguf"
+    filename="Phi-4-mini-instruct.Q4_K_M.gguf"
 )
 
 FILESAVER_HEAD = '<script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>'
@@ -96,8 +96,19 @@ EXPORT_JS = """
   const mime = isGeo ? "application/geo+json;charset=utf-8" : "application/json;charset=utf-8";
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const blob = new Blob([text], { type: mime });
-  saveAs(blob, `geoparse_${stamp}.json`);
+  saveAs(blob, `geoparse_${stamp}.${isGeo ? "geojson" : "json"}`);
   return [];
+}
+"""
+
+EXPORT_BTN_CSS = """
+#output_json .custom-button-label { display: none; }
+#output_json .custom-button::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 """
 
@@ -214,7 +225,7 @@ with gr.Blocks() as demo:
         with gr.Column():
             with gr.Tabs(selected="json_div"):
                 with gr.Tab("JSON Output", id="json_div"):
-                    export_btn = gr.Button("Download", size="sm")
+                    export_btn = gr.Button(value="Download", size="sm", scale=0)
                     json_output = gr.Code(
                         buttons=["copy", export_btn],
                         lines=8,
@@ -236,8 +247,9 @@ with gr.Blocks() as demo:
 
 t_citrus = gr.themes.Citrus().set(
     block_padding="3px 6px",
-    layout_gap="12px"
+    layout_gap="12px",
+    button_small_padding="8px",
 )
 
 if __name__ == "__main__":
-    demo.launch(head=FILESAVER_HEAD, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=t_citrus)
+    demo.launch(head=FILESAVER_HEAD, css=EXPORT_BTN_CSS, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=t_citrus)
