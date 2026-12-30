@@ -85,7 +85,10 @@ model_path = hf_hub_download(
     filename="Phi-4-mini-instruct.Q4_K_M.gguf"
 )
 
-FILESAVER_HEAD = '<script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>'
+FILESAVER_HEAD = (
+    '<meta name="referrer" content="strict-origin-when-cross-origin">'
+    '<script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>'
+)
 
 EXPORT_JS = """
 (text, fmt) => {
