@@ -1,0 +1,4 @@
+include = ["HF-full-demo/**/*.py"]
+
+[lint]
+ignore = ["BLE001", "B008", "F401"]
