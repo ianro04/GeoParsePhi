@@ -207,6 +207,22 @@ def render_json(results, fmt):
         data = results
     return json.dumps(data, indent=2, ensure_ascii=False)
 
+def render_map(results):
+    pts = [r for r in results or [] if r["lat"] is not None]
+    lats = [r["lat"] for r in pts]
+    lons = [r["lon"] for r in pts]
+    fig = go.Figure(go.Scattermap(
+        lat=lats, lon=lons, mode="markers", marker={"size": 12},
+        text=[f"{r['entity']}<br>{r['matched']}" for r in pts],
+        hoverinfo="text",
+    ))
+    center = {"lat": sum(lats) / len(lats), "lon": sum(lons) / len(lons)} if pts else {"lat": 20, "lon": 0}
+    fig.update_layout(
+        map={"style": "open-street-map", "center": center, "zoom": 3 if pts else 0},
+        margin={"l": 0, "r": 0, "t": 0, "b": 0},
+    )
+    return fig
+
 def parse_ui(input_text, fmt):
     results = parse_places(input_text)
     return results, render_json(results, fmt)
@@ -234,14 +250,16 @@ with gr.Blocks() as demo:
                         elem_id="output_json",
                         interactive=False
                     )
-                with gr.Tab("Map Output", id="map_div"):
-                    pass
+                with gr.Tab("Map Output", id="map_div") as map_tab:
+                    map_plot = gr.Plot(show_label=False)
             export_dropdown = gr.Dropdown(
                 choices=["JSON", "GeoJSON"],
                 value="JSON",
                 label="Select Export Format"
             )
-    submit_btn.click(fn=parse_ui, inputs=[input_text, export_dropdown], outputs=[results_state, json_output])
+    submit_btn.click(fn=parse_ui, inputs=[input_text, export_dropdown], outputs=[results_state, json_output]
+    ).then(fn=render_map, inputs=results_state, outputs=map_plot)
+    map_tab.select(fn=render_map, inputs=results_state, outputs=map_plot)
     export_dropdown.change(fn=render_json, inputs=[results_state, export_dropdown], outputs=json_output)
     export_btn.click(fn=None, inputs=[json_output, export_dropdown], outputs=[], js=EXPORT_JS)
 
