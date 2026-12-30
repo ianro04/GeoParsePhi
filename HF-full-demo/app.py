@@ -142,18 +142,20 @@ def get_gpu_llm():
         print("GPU worker: model loaded, offload supported =", llama_cpp.llama_supports_gpu_offload(), flush=True)
     return _gpu_llm
 
-def run(llm, input_text):
+def run(llm, input_text, progress):
     """Extract -> Gazetteer Lookup -> Resolve (up to 3 ambiguous mentions per call); returns the result as JSON text."""
     def ask(user, max_tokens=300):
         out = llm.create_chat_completion(messages=[GEOPARSE_PROMPT, {"role": "user", "content": user}], temperature=0, max_tokens=max_tokens)
         try: return json.loads(out["choices"][0]["message"]["content"])
         except Exception: return None
+    progress(0.25, desc="Extracting place names...")
     ents = ask(f"Task: extract\nText: {input_text}")
     uniq = {}                                    # dedupe case-insensitively, keep the first spelling
     for e in (ents if isinstance(ents, list) else []):
         if isinstance(e, dict) and e.get("entity"): uniq.setdefault(e["entity"].lower(), e)
     ents = list(uniq.values())[:9]
     results = [{"entity": e["entity"], "type": e.get("type"), "lat": None, "lon": None, "matched": None} for e in ents]
+    progress(0.55, desc="Looking up places in the gazetteer...")
     todo = []
     win = lambda m: input_text[max(0, input_text.find(m) - 250): input_text.find(m) + len(m) + 250]   # ~training snippet
     for r in results:                            # 0 candidates: leave null; 1 candidate: copy it; 2+: ask the model
@@ -162,6 +164,7 @@ def run(llm, input_text):
         elif cs: todo.append((r, cs))
     for i in range(0, len(todo), 3):
         chunk = todo[i:i + 3]
+        progress(0.6 + 0.35 * i / len(todo), desc=f"Resolving ambiguous places ({i // 3 + 1}/{(len(todo) + 2) // 3})...")
         blocks = "\n".join(f"Mention: {r['entity']}\nCandidates:\n" + "\n".join(json.dumps(c, ensure_ascii=False) for c in cs) for r, cs in chunk)
         pred = ask("Task: resolve\nText: " + "\n\n".join(dict.fromkeys(win(r["entity"]) for r, _ in chunk)) + "\n" + blocks, 400)
         pred = pred if isinstance(pred, list) else []
@@ -172,27 +175,30 @@ def run(llm, input_text):
     return results
 
 @gpu
-def parse_gpu(input_text):
+def parse_gpu(input_text, progress=gr.Progress()):
     global _gpu_llm
     print("GPU worker: task started", flush=True)
     try:
-        return run(get_gpu_llm(), input_text)
+        progress(0.05, desc="Loading model on GPU..." if _gpu_llm is None else "GPU model ready")
+        return run(get_gpu_llm(), input_text, progress)
     except Exception:
         _gpu_llm = None                          # Rebuild next time in case the CUDA context went stale
         traceback.print_exc()
         sys.stderr.flush()
         raise
 
-def parse_places(input_text):
+def parse_places(input_text, progress):
     if not input_text.strip():
         return []
     if ON_ZEROGPU:
+        progress(0, desc="Waiting for a ZeroGPU worker...")
         try:
-            return parse_gpu(input_text)
+            return parse_gpu(input_text, progress=progress)
         except Exception as e:
             print(f"ZeroGPU failed ({e!r}); falling back to CPU")
             traceback.print_exc()
-    return run(get_cpu_llm(), input_text)
+    progress(0.05, desc="Loading model on CPU (can take a while)..." if _cpu_llm is None else "CPU model ready")
+    return run(get_cpu_llm(), input_text, progress)
 
 def render_json(results, fmt):
     if not results:
@@ -224,8 +230,9 @@ def render_map(results):
     )
     return fig
 
-def parse_ui(input_text, fmt):
-    results = parse_places(input_text)
+def parse_ui(input_text, fmt, progress=gr.Progress()):
+    results = parse_places(input_text, progress)
+    progress(0.97, desc="Formatting output...")
     return results, render_json(results, fmt)
 
 with gr.Blocks() as demo:
@@ -252,7 +259,7 @@ with gr.Blocks() as demo:
                         interactive=False
                     )
                 with gr.Tab("Map Output", id="map_div") as map_tab:
-                    map_plot = gr.Plot(show_label=False)
+                    map_plot = gr.Plot(show_label=False, buttons="export")
             export_dropdown = gr.Dropdown(
                 choices=["JSON", "GeoJSON"],
                 value="JSON",
@@ -271,4 +278,11 @@ t_citrus = gr.themes.Citrus().set(
 )
 
 if __name__ == "__main__":
-    demo.launch(head=FILESAVER_HEAD, css=EXPORT_BTN_CSS, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=t_citrus)
+    demo.launch(
+        head=FILESAVER_HEAD,
+        css=EXPORT_BTN_CSS,
+        server_name="0.0.0.0",
+        server_port=7860,
+        ssr_mode=False,
+        theme=t_citrus
+    )
