@@ -1,9 +1,9 @@
+import ctypes
+import importlib.util
 import json
 import os
-import sys
-import ctypes
-import importlib
 import subprocess
+import sys
 import sysconfig
 import traceback
 
@@ -56,10 +56,8 @@ def ensure_llama():
             install_llama("cpu", force=True)
             importlib.invalidate_caches()
             return
-    try:
-        import llama_cpp
-    except ImportError:
-        install_llama("cpu")
+        if importlib.util.find_spec("llama_cpp") is None:
+            install_llama("cpu")
 
 ensure_llama()
 
@@ -73,7 +71,7 @@ except ImportError:
 import geojson
 import gradio as gr
 import llama_cpp
-import plotly.express as px
+import plotly.graph_objects as go
 import polars as pl
 from huggingface_hub import hf_hub_download, snapshot_download
 from llama_cpp import Llama
