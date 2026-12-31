@@ -27,6 +27,8 @@ jobs:
       - name: Run ruff linter
         if: steps.changed.outputs.changed == 'true'
         uses: astral-sh/ruff-action@v4.1.0
+        with:
+          version: "latest"
 
       - name: Sync to HF Space
         if: steps.changed.outputs.changed == 'true'

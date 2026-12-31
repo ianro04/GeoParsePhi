@@ -10,17 +10,21 @@ import traceback
 ON_ZEROGPU = bool(os.environ.get("SPACES_ZERO_GPU"))
 WHEEL_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/"
 
+
 def pip_install(*args):
     subprocess.check_call([sys.executable, "-m", "pip", "install", *args])
+
 
 def install_llama(flavor, force=False):
     extra = ["--force-reinstall", "--no-deps"] if force else []
     pip_install(
         "llama-cpp-python",
         "--only-binary=llama-cpp-python",
-        "--extra-index-url", WHEEL_INDEX + flavor,
+        "--extra-index-url",
+        WHEEL_INDEX + flavor,
         *extra,
     )
+
 
 def load_cuda_libs():
     pip_install("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12")
@@ -29,14 +33,13 @@ def load_cuda_libs():
         os.path.join(root, "cuda_runtime", "lib"),
         os.path.join(root, "cublas", "lib"),
     ]
-    os.environ["LD_LIBRARY_PATH"] = ":".join(
-        lib_dirs + [os.environ.get("LD_LIBRARY_PATH", "")]
-    )
+    os.environ["LD_LIBRARY_PATH"] = ":".join(lib_dirs + [os.environ.get("LD_LIBRARY_PATH", "")])
     for name in ("libcudart.so.12", "libcublasLt.so.12", "libcublas.so.12"):
         for d in lib_dirs:
             path = os.path.join(d, name)
             if os.path.exists(path):
                 ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+
 
 def ensure_llama():
     global ON_ZEROGPU
@@ -45,6 +48,7 @@ def ensure_llama():
             install_llama("cu124")
             load_cuda_libs()
             import llama_cpp
+
             return
         except Exception as e:
             # CPU build is the fallback if the CUDA build can't load on ZeroGPU
@@ -59,14 +63,18 @@ def ensure_llama():
         if importlib.util.find_spec("llama_cpp") is None:
             install_llama("cpu")
 
+
 ensure_llama()
 
 try:
     import spaces
+
     gpu = spaces.GPU(duration=45)
 except ImportError:
+
     def gpu(fn):
         return fn
+
 
 import geojson
 import gradio as gr
@@ -80,10 +88,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_promp
     GEOPARSE_PROMPT = json.load(f)
 
 print("Downloading model (GGUF)...")
-model_path = hf_hub_download(
-    repo_id="ianro04/GeoParsePhi",
-    filename="Phi-4-mini-instruct.Q4_K_M.gguf"
-)
+model_path = hf_hub_download(repo_id="ianro04/GeoParsePhi", filename="Phi-4-mini-instruct.Q4_K_M.gguf")
 
 FILESAVER_HEAD = (
     '<meta name="referrer" content="strict-origin-when-cross-origin">'
@@ -114,14 +119,24 @@ EXPORT_BTN_CSS = """
 """
 
 ref_data = snapshot_download("ianro04/wiki-geoparse-sft", repo_type="dataset", allow_patterns="data/*.parquet")
-ref_df = (pl.read_parquet(f"{ref_data}/data/*.parquet").filter(pl.col("task") == "resolve")
+ref_df = (
+    pl.read_parquet(f"{ref_data}/data/*.parquet")
+    .filter(pl.col("task") == "resolve")
     .select(pl.col("mention").str.to_lowercase().alias("key"), "candidates")
-    .unique("key", keep="first", maintain_order=True))
+    .unique("key", keep="first", maintain_order=True)
+)
 rd = lambda x: None if x is None else round(x, 4)
-GAZ = {k: [{"name": c["label"], "country": c["country"], "parent": c["parent"], "population": c["population"],
-            "lat": rd(c["lat"]), "lon": rd(c["lon"])} for c in cs if c["lat"] is not None] for k, cs in ref_df.iter_rows()}
+GAZ = {
+    k: [
+        {"name": c["label"], "country": c["country"], "parent": c["parent"], "population": c["population"], "lat": rd(c["lat"]), "lon": rd(c["lon"])}
+        for c in cs
+        if c["lat"] is not None
+    ]
+    for k, cs in ref_df.iter_rows()
+}
 
 _cpu_llm = None
+
 
 # Load model with CPU (also the fallback if ZeroGPU is unavailable, out of quota, or fails)
 def get_cpu_llm():
@@ -132,7 +147,9 @@ def get_cpu_llm():
         print("CPU model ready", flush=True)
     return _cpu_llm
 
+
 _gpu_llm = None
+
 
 def get_gpu_llm():
     global _gpu_llm
@@ -142,37 +159,48 @@ def get_gpu_llm():
         print("GPU worker: model loaded, offload supported =", llama_cpp.llama_supports_gpu_offload(), flush=True)
     return _gpu_llm
 
+
 def run(llm, input_text, progress):
     """Extract -> Gazetteer Lookup -> Resolve (up to 3 ambiguous mentions per call); returns the result as JSON text."""
+
     def ask(user, max_tokens=300):
         out = llm.create_chat_completion(messages=[GEOPARSE_PROMPT, {"role": "user", "content": user}], temperature=0, max_tokens=max_tokens)
-        try: return json.loads(out["choices"][0]["message"]["content"])
-        except Exception: return None
+        try:
+            return json.loads(out["choices"][0]["message"]["content"])
+        except Exception:
+            return None
+
     progress(0.25, desc="Extracting place names...")
     ents = ask(f"Task: extract\nText: {input_text}")
-    uniq = {}                                    # dedupe case-insensitively, keep the first spelling
-    for e in (ents if isinstance(ents, list) else []):
-        if isinstance(e, dict) and e.get("entity"): uniq.setdefault(e["entity"].lower(), e)
+    uniq = {}  # dedupe case-insensitively, keep the first spelling
+    for e in ents if isinstance(ents, list) else []:
+        if isinstance(e, dict) and e.get("entity"):
+            uniq.setdefault(e["entity"].lower(), e)
     ents = list(uniq.values())[:9]
     results = [{"entity": e["entity"], "type": e.get("type"), "lat": None, "lon": None, "matched": None} for e in ents]
     progress(0.55, desc="Looking up places in the gazetteer...")
     todo = []
-    win = lambda m: input_text[max(0, input_text.find(m) - 250): input_text.find(m) + len(m) + 250]   # ~training snippet
-    for r in results:                            # 0 candidates: leave null; 1 candidate: copy it; 2+: ask the model
+    win = lambda m: input_text[max(0, input_text.find(m) - 250) : input_text.find(m) + len(m) + 250]  # ~training snippet
+    for r in results:  # 0 candidates: leave null; 1 candidate: copy it; 2+: ask the model
         cs = GAZ.get(r["entity"].lower(), [])
-        if len(cs) == 1: r.update(lat=cs[0]["lat"], lon=cs[0]["lon"], matched=cs[0]["name"])
-        elif cs: todo.append((r, cs))
+        if len(cs) == 1:
+            r.update(lat=cs[0]["lat"], lon=cs[0]["lon"], matched=cs[0]["name"])
+        elif cs:
+            todo.append((r, cs))
     for i in range(0, len(todo), 3):
-        chunk = todo[i:i + 3]
+        chunk = todo[i : i + 3]
         progress(0.6 + 0.35 * i / len(todo), desc=f"Resolving ambiguous places ({i // 3 + 1}/{(len(todo) + 2) // 3})...")
         blocks = "\n".join(f"Mention: {r['entity']}\nCandidates:\n" + "\n".join(json.dumps(c, ensure_ascii=False) for c in cs) for r, cs in chunk)
         pred = ask("Task: resolve\nText: " + "\n\n".join(dict.fromkeys(win(r["entity"]) for r, _ in chunk)) + "\n" + blocks, 400)
         pred = pred if isinstance(pred, list) else []
         for j, (r, cs) in enumerate(chunk):
             p = pred[j] if j < len(pred) and isinstance(pred[j], dict) else {}
-            best = next((c for c in cs if (c["lat"], c["lon"]) == (p.get("lat"), p.get("lon"))), cs[0])   # answer must be a real candidate
-            r.update(lat=best["lat"], lon=best["lon"], matched=", ".join(dict.fromkeys(x for x in (best["name"], best["parent"], best["country"]) if x)))
+            best = next((c for c in cs if (c["lat"], c["lon"]) == (p.get("lat"), p.get("lon"))), cs[0])  # answer must be a real candidate
+            r.update(
+                lat=best["lat"], lon=best["lon"], matched=", ".join(dict.fromkeys(x for x in (best["name"], best["parent"], best["country"]) if x))
+            )
     return results
+
 
 @gpu
 def parse_gpu(input_text, progress=gr.Progress()):
@@ -182,10 +210,11 @@ def parse_gpu(input_text, progress=gr.Progress()):
         progress(0.05, desc="Loading model on GPU..." if _gpu_llm is None else "GPU model ready")
         return run(get_gpu_llm(), input_text, progress)
     except Exception:
-        _gpu_llm = None                          # Rebuild next time in case the CUDA context went stale
+        _gpu_llm = None  # Rebuild next time in case the CUDA context went stale
         traceback.print_exc()
         sys.stderr.flush()
         raise
+
 
 def parse_places(input_text, progress):
     if not input_text.strip():
@@ -200,29 +229,41 @@ def parse_places(input_text, progress):
     progress(0.05, desc="Loading model on CPU (can take a while)..." if _cpu_llm is None else "CPU model ready")
     return run(get_cpu_llm(), input_text, progress)
 
+
 def render_json(results, fmt):
     if not results:
         return ""
     if isinstance(results, str):
         results = json.loads(results)
     if fmt == "GeoJSON":
-        data = geojson.FeatureCollection([
-            geojson.Feature(geometry=geojson.Point((r["lon"], r["lat"])) if r["lat"] is not None else None,   # GeoJSON is (lon, lat)
-                            properties={k: r[k] for k in ("entity", "type", "matched")})
-            for r in results])
+        data = geojson.FeatureCollection(
+            [
+                geojson.Feature(
+                    geometry=geojson.Point((r["lon"], r["lat"])) if r["lat"] is not None else None,  # GeoJSON is (lon, lat)
+                    properties={k: r[k] for k in ("entity", "type", "matched")},
+                )
+                for r in results
+            ]
+        )
     else:
         data = results
     return json.dumps(data, indent=2, ensure_ascii=False)
+
 
 def render_map(results):
     pts = [r for r in results or [] if r["lat"] is not None]
     lats = [r["lat"] for r in pts]
     lons = [r["lon"] for r in pts]
-    fig = go.Figure(go.Scattermap(
-        lat=lats, lon=lons, mode="markers", marker={"size": 12},
-        text=[f"{r['entity']}<br>{r['matched']}" for r in pts],
-        hoverinfo="text",
-    ))
+    fig = go.Figure(
+        go.Scattermap(
+            lat=lats,
+            lon=lons,
+            mode="markers",
+            marker={"size": 12},
+            text=[f"{r['entity']}<br>{r['matched']}" for r in pts],
+            hoverinfo="text",
+        )
+    )
     center = {"lat": sum(lats) / len(lats), "lon": sum(lons) / len(lons)} if pts else {"lat": 20, "lon": 0}
     fig.update_layout(
         map={"style": "open-street-map", "center": center, "zoom": 3 if pts else 0},
@@ -230,16 +271,20 @@ def render_map(results):
     )
     return fig
 
+
 def parse_ui(input_text, fmt, progress=gr.Progress()):
     results = parse_places(input_text, progress)
     progress(0.97, desc="Formatting output...")
     return results, render_json(results, fmt)
 
+
 with gr.Blocks() as demo:
     gr.Markdown("# GeoParsePhi: Basic Geoparser")
     gr.Markdown("### By Ian Rodriguez")
     gr.Markdown("Enter natural language with geographic locations for those locations to be parsed into coordinates in JSON format.")
-    gr.Markdown("This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.<br>Note: Uses ZeroGPU when available and basic CPU as a fallback, which can be <u>very</u> slow.<br><br>")
+    gr.Markdown(
+        "This space utilizes a fine-tuned Phi-4-mini-instruct, [linked here](https://huggingface.co/ianro04/GeoParsePhi). You can copy/export the resulting coordinates as is or convert to proper GeoJSON.<br>Note: Uses ZeroGPU when available and basic CPU as a fallback, which can be <u>very</u> slow.<br><br>"
+    )
 
     results_state = gr.State([])
     with gr.Row():
@@ -251,22 +296,14 @@ with gr.Blocks() as demo:
                 with gr.Tab("JSON Output", id="json_div"):
                     export_btn = gr.Button(value="Download", size="sm", scale=0)
                     json_output = gr.Code(
-                        buttons=["copy", export_btn],
-                        lines=8,
-                        label="Output JSON",
-                        language='json',
-                        elem_id="output_json",
-                        interactive=False
+                        buttons=["copy", export_btn], lines=8, label="Output JSON", language="json", elem_id="output_json", interactive=False
                     )
                 with gr.Tab("Map Output", id="map_div") as map_tab:
                     map_plot = gr.Plot(show_label=False, buttons="export")
-            export_dropdown = gr.Dropdown(
-                choices=["JSON", "GeoJSON"],
-                value="JSON",
-                label="Select Export Format"
-            )
-    submit_btn.click(fn=parse_ui, inputs=[input_text, export_dropdown], outputs=[results_state, json_output]
-    ).then(fn=render_map, inputs=results_state, outputs=map_plot)
+            export_dropdown = gr.Dropdown(choices=["JSON", "GeoJSON"], value="JSON", label="Select Export Format")
+    submit_btn.click(fn=parse_ui, inputs=[input_text, export_dropdown], outputs=[results_state, json_output]).then(
+        fn=render_map, inputs=results_state, outputs=map_plot
+    )
     map_tab.select(fn=render_map, inputs=results_state, outputs=map_plot)
     export_dropdown.change(fn=render_json, inputs=[results_state, export_dropdown], outputs=json_output)
     export_btn.click(fn=None, inputs=[json_output, export_dropdown], outputs=[], js=EXPORT_JS)
@@ -278,11 +315,4 @@ t_citrus = gr.themes.Citrus().set(
 )
 
 if __name__ == "__main__":
-    demo.launch(
-        head=FILESAVER_HEAD,
-        css=EXPORT_BTN_CSS,
-        server_name="0.0.0.0",
-        server_port=7860,
-        ssr_mode=False,
-        theme=t_citrus
-    )
+    demo.launch(head=FILESAVER_HEAD, css=EXPORT_BTN_CSS, server_name="0.0.0.0", server_port=7860, ssr_mode=False, theme=t_citrus)
