@@ -296,7 +296,13 @@ with gr.Blocks() as demo:
                 with gr.Tab("JSON Output", id="json_div"):
                     export_btn = gr.Button(value="Download", size="sm", scale=0)
                     json_output = gr.Code(
-                        buttons=["copy", export_btn], lines=8, label="Output JSON", language="json", elem_id="output_json", interactive=False
+                        buttons=["copy", export_btn],
+                        lines=8,
+                        max_lines=20,
+                        label="Output JSON",
+                        language="json",
+                        elem_id="output_json",
+                        interactive=False,
                     )
                 with gr.Tab("Map Output", id="map_div") as map_tab:
                     map_plot = gr.Plot(show_label=False, buttons="export")
