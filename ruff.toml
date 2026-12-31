@@ -2,4 +2,4 @@ include = ["HF-full-demo/**/*.py"]
 line-length = 150
 
 [lint]
-ignore = ["BLE001", "B008", "F401"]
+ignore = ["BLE001", "B008", "E402", "F401"]

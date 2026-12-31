@@ -60,8 +60,8 @@ def ensure_llama():
             install_llama("cpu", force=True)
             importlib.invalidate_caches()
             return
-        if importlib.util.find_spec("llama_cpp") is None:
-            install_llama("cpu")
+    if importlib.util.find_spec("llama_cpp") is None:
+        install_llama("cpu")
 
 
 ensure_llama()
@@ -125,7 +125,12 @@ ref_df = (
     .select(pl.col("mention").str.to_lowercase().alias("key"), "candidates")
     .unique("key", keep="first", maintain_order=True)
 )
-rd = lambda x: None if x is None else round(x, 4)
+
+
+def rd(x):
+    return None if x is None else round(x, 4)
+
+
 GAZ = {
     k: [
         {"name": c["label"], "country": c["country"], "parent": c["parent"], "population": c["population"], "lat": rd(c["lat"]), "lon": rd(c["lon"])}
@@ -161,7 +166,7 @@ def get_gpu_llm():
 
 
 def run(llm, input_text, progress):
-    """Extract -> Gazetteer Lookup -> Resolve (up to 3 ambiguous mentions per call); returns the result as JSON text."""
+    """Extract -> Gazetteer Lookup -> Resolve (up to 3 ambiguous mentions per call); returns the result as JSON list."""
 
     def ask(user, max_tokens=300):
         out = llm.create_chat_completion(messages=[GEOPARSE_PROMPT, {"role": "user", "content": user}], temperature=0, max_tokens=max_tokens)
@@ -180,7 +185,10 @@ def run(llm, input_text, progress):
     results = [{"entity": e["entity"], "type": e.get("type"), "lat": None, "lon": None, "matched": None} for e in ents]
     progress(0.55, desc="Looking up places in the gazetteer...")
     todo = []
-    win = lambda m: input_text[max(0, input_text.find(m) - 250) : input_text.find(m) + len(m) + 250]  # ~training snippet
+
+    def win(m):
+        return input_text[max(0, input_text.find(m) - 250) : input_text.find(m) + len(m) + 250]  # ~training snippet
+
     for r in results:  # 0 candidates: leave null; 1 candidate: copy it; 2+: ask the model
         cs = GAZ.get(r["entity"].lower(), [])
         if len(cs) == 1:
@@ -289,7 +297,13 @@ with gr.Blocks() as demo:
     results_state = gr.State([])
     with gr.Row():
         with gr.Column():
-            input_text = gr.Textbox(lines=5, placeholder="Enter text...", label="Input Text", elem_id="input_text")
+            input_text = gr.Textbox(
+                lines=5,
+                placeholder="Enter text...",
+                label="Input Text",
+                elem_id="input_text",
+                html_attributes=gr.InputHTMLAttributes(spellcheck=True),
+            )
             submit_btn = gr.Button("Parse")
         with gr.Column():
             with gr.Tabs(selected="json_div"):
